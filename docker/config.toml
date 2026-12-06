@@ -1,0 +1,15 @@
+# Default config baked into the image. Mount your own over /config/config.toml to change it.
+listen = "0.0.0.0:8790"
+
+[tts]
+engine = "piper"
+model = "/models/en_US-lessac-medium.onnx"
+
+[home_assistant]
+url = "http://homeassistant.local:8123"
+token = { env = "HA_TOKEN", file = "/run/secrets/ha_token" }
+weather_entity = "weather.forecast_home"
+calendars = []
+
+[content]
+listener = "kids"

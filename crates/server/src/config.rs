@@ -159,6 +159,10 @@ pub struct ContentConfig {
     /// The longest text `/yoto/announce` accepts, in characters.
     #[serde(default = "default_announce_max")]
     pub announce_max_chars: usize,
+    /// When set, `POST /yoto/announce` requires `Authorization: Bearer <token>`. Set it before
+    /// the service is reachable from outside the LAN.
+    #[serde(default)]
+    pub announce_token: Option<Secret>,
 }
 
 impl Default for ContentConfig {
@@ -167,6 +171,7 @@ impl Default for ContentConfig {
             listener: String::new(),
             stories_dir: None,
             announce_max_chars: default_announce_max(),
+            announce_token: None,
         }
     }
 }

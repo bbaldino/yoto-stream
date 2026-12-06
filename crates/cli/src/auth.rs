@@ -366,4 +366,39 @@ mod tests {
             .is_err()
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn token_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("yoto-cli-test-{}", std::process::id()));
+        // The only test that touches the environment, so there is no race.
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir) };
+        let t = Tokens {
+            access_token: "ACCESSVALUE".into(),
+            refresh_token: Some("REFRESHVALUE".into()),
+            expires_at: now() + 3600,
+            scope: None,
+        };
+        save_tokens(&t).unwrap();
+        let mode = std::fs::metadata(dir.join("yoto/tokens.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let dmode = std::fs::metadata(dir.join("yoto"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(dmode & 0o777, 0o700);
+        assert!(
+            status()
+                .unwrap()
+                .starts_with("signed in; access token valid")
+        );
+        let st = status().unwrap();
+        assert!(!st.contains("ACCESSVALUE") && !st.contains("REFRESHVALUE"));
+        assert!(delete_tokens().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -1,5 +1,5 @@
 /target
-config.toml
+/config.toml
 CLAUDE.local.md
 .env
 /data

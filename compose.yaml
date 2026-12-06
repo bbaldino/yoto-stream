@@ -1,0 +1,28 @@
+# docker compose up -d --build
+# Put these in a .env file next to this one (or in the deploy tool's environment):
+#   HA_TOKEN=...            a Home Assistant long-lived access token (read-only use)
+#   TZ=America/Los_Angeles  the briefing's "today" and spoken times use it
+#   FISH_API_KEY=...        only if config.toml picks engine = "fish"
+services:
+  yoto-stream:
+    build: .
+    image: yoto-stream:dev
+    restart: unless-stopped
+    # The players must reach this port. For the first test it is plain HTTP on the LAN; see
+    # docs/first-test-plan.md for putting a public HTTPS name in front of it.
+    ports:
+      - "8790:8790"
+    environment:
+      HA_TOKEN: ${HA_TOKEN:?set HA_TOKEN}
+      TZ: ${TZ:-America/Los_Angeles}
+      FISH_API_KEY: ${FISH_API_KEY:-}
+    # Uncomment to override the baked-in config (e.g. a calendar, or another TTS engine):
+    # volumes:
+    #   - ./config.toml:/config/config.toml:ro
+    #   - ./stories:/data/stories:ro
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

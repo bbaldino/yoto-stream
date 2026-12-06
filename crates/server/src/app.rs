@@ -35,6 +35,10 @@ pub struct AppState {
     pub listener: String,
     pub stories: Vec<Story>,
     pub announce_max_chars: usize,
+    /// The announcement set by `POST /yoto/announce`, with a version that bumps on every change.
+    pub announcement: Mutex<Option<(u64, String)>>,
+    /// When set, `POST /yoto/announce` needs `Authorization: Bearer <token>`.
+    pub announce_token: Option<String>,
     pub clips: ClipCache,
     pub requests: Mutex<VecDeque<RequestRecord>>,
     pub request_log_len: usize,
@@ -67,6 +71,11 @@ impl AppState {
             listener: cfg.content.listener.clone(),
             stories,
             announce_max_chars: cfg.content.announce_max_chars,
+            announcement: Mutex::new(None),
+            announce_token: match &cfg.content.announce_token {
+                Some(s) => Some(s.resolve("announce token")?),
+                None => None,
+            },
             clips: ClipCache::new(
                 Duration::from_secs(cfg.regen_after_secs),
                 Duration::from_secs(cfg.keep_secs),
@@ -85,7 +94,7 @@ pub fn router(state: Shared) -> Router {
         .route("/debug/requests", get(recent_requests))
         .route("/yoto/test", get(clip_handler))
         .route("/yoto/morning", get(clip_handler))
-        .route("/yoto/announce", get(clip_handler))
+        .route("/yoto/announce", get(clip_handler).post(set_announcement))
         .route("/yoto/bedtime", get(clip_handler))
         .route("/yoto/story", get(clip_handler))
         // axum answers HEAD on GET routes with the same headers and no body.
@@ -168,6 +177,41 @@ async fn recent_requests(State(state): State<Shared>) -> Json<Vec<RequestRecord>
     Json(state.requests.lock().unwrap().iter().cloned().collect())
 }
 
+#[derive(serde::Deserialize)]
+struct AnnounceBody {
+    text: String,
+}
+
+/// Sets the text that `GET /yoto/announce` (with no `?text=`) speaks. Home Assistant calls this
+/// with a `rest_command`, then plays the card whose stream URL is `/yoto/announce`.
+async fn set_announcement(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<AnnounceBody>,
+) -> Response {
+    if let Some(token) = &state.announce_token {
+        let sent = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "));
+        if sent != Some(token.as_str()) {
+            return text_error(StatusCode::UNAUTHORIZED, "bad or missing bearer token");
+        }
+    }
+    let text = body.text.trim();
+    if text.is_empty() {
+        return text_error(StatusCode::BAD_REQUEST, "empty text");
+    }
+    if text.chars().count() > state.announce_max_chars {
+        return text_error(StatusCode::BAD_REQUEST, "text too long");
+    }
+    let mut a = state.announcement.lock().unwrap();
+    let version = a.as_ref().map_or(1, |(v, _)| v + 1);
+    *a = Some((version, text.to_string()));
+    tracing::info!(version, chars = text.chars().count(), "announcement set");
+    StatusCode::NO_CONTENT.into_response()
+}
+
 fn text_error(status: StatusCode, msg: &str) -> Response {
     (status, msg.to_string()).into_response()
 }
@@ -180,18 +224,35 @@ async fn clip_handler(
 ) -> Response {
     let path = uri.path().to_string();
     let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    let key = uri.to_string();
+    let mut key = uri.to_string();
 
     // Validate before generating anything.
     let announce_text = if path == "/yoto/announce" {
-        let text = q.get("text").map(|t| t.trim()).unwrap_or("");
-        if text.is_empty() {
-            return text_error(StatusCode::BAD_REQUEST, "missing ?text=");
+        match q.get("text").map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            Some(text) => {
+                if text.chars().count() > state.announce_max_chars {
+                    return text_error(StatusCode::BAD_REQUEST, "text too long");
+                }
+                Some(text.to_string())
+            }
+            // No ?text=: play the announcement last set with POST /yoto/announce. The version
+            // goes in the cache key so a new announcement is never served from an old clip.
+            None => {
+                let current = state.announcement.lock().unwrap().clone();
+                match current {
+                    Some((version, text)) => {
+                        key = format!("{key}#v{version}");
+                        Some(text)
+                    }
+                    None => {
+                        return text_error(
+                            StatusCode::NOT_FOUND,
+                            "no announcement set: pass ?text= or POST /yoto/announce first",
+                        );
+                    }
+                }
+            }
         }
-        if text.chars().count() > state.announce_max_chars {
-            return text_error(StatusCode::BAD_REQUEST, "text too long");
-        }
-        Some(text.to_string())
     } else {
         None
     };
@@ -334,6 +395,10 @@ mod tests {
         Bytes::from(v)
     }
 
+    pub(super) fn test_state_pub() -> Shared {
+        test_state()
+    }
+
     fn test_state() -> Shared {
         Arc::new(AppState {
             tts: TtsEngine::Fake(fake_mp3()),
@@ -341,6 +406,8 @@ mod tests {
             listener: String::new(),
             stories: content::builtin_stories(),
             announce_max_chars: 20,
+            announcement: Mutex::new(None),
+            announce_token: Some("sekrit".into()),
             clips: ClipCache::new(Duration::from_secs(30), Duration::from_secs(60)),
             requests: Mutex::new(VecDeque::new()),
             request_log_len: 10,
@@ -384,7 +451,7 @@ mod tests {
             Request::get("/yoto/announce").body(Body::empty()).unwrap(),
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         let resp = call(
             st,
             Request::get("/yoto/announce?text=this%20is%20much%20longer%20than%20twenty")
@@ -463,5 +530,67 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[cfg(test)]
+mod announce_tests {
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    use super::{tests::test_state_pub, *};
+
+    fn post(text: &str, token: Option<&str>) -> Request<Body> {
+        let mut b = Request::post("/yoto/announce").header("content-type", "application/json");
+        if let Some(t) = token {
+            b = b.header("authorization", format!("Bearer {t}"));
+        }
+        b.body(Body::from(serde_json::json!({ "text": text }).to_string()))
+            .unwrap()
+    }
+
+    async fn send(st: Shared, mut req: Request<Body>) -> Response {
+        req.extensions_mut()
+            .insert(ConnectInfo("192.0.2.2:1".parse::<SocketAddr>().unwrap()));
+        router(st).oneshot(req).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn post_sets_announcement_and_bumps_version() {
+        let st = test_state_pub();
+        assert_eq!(
+            send(st.clone(), post("Dinner!", None)).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(st.clone(), post("Dinner!", Some("wrong")))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(st.clone(), post("Dinner!", Some("sekrit")))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let get = || Request::get("/yoto/announce").body(Body::empty()).unwrap();
+        assert_eq!(send(st.clone(), get()).await.status(), StatusCode::OK);
+        assert_eq!(
+            send(st.clone(), post("Bath time!", Some("sekrit")))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            st.announcement.lock().unwrap().clone(),
+            Some((2, "Bath time!".to_string()))
+        );
+        assert_eq!(send(st.clone(), get()).await.status(), StatusCode::OK);
+        let long = "x".repeat(21);
+        assert_eq!(
+            send(st, post(&long, Some("sekrit"))).await.status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 }

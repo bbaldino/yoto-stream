@@ -48,3 +48,6 @@ listener = "kids"
 # A folder of .txt stories (first line = title). Unset uses three built-in stories.
 # stories_dir = "/data/stories"
 announce_max_chars = 600
+# POST /yoto/announce sets the text that GET /yoto/announce (no ?text=) speaks. Require a bearer
+# token for it before the service is reachable from outside the LAN:
+# announce_token = { env = "ANNOUNCE_TOKEN", file = "~/.config/yoto-stream/announce_token" }
