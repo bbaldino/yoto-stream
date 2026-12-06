@@ -1,0 +1,50 @@
+# yoto-stream configuration. Copy to config.toml (gitignored) and edit.
+# Secrets are never written here: each names an environment variable and/or a file.
+
+listen = "0.0.0.0:8790"
+# A request that starts a playback (no Range, or bytes=0-...) regenerates the clip once the cached
+# one is this old. Later byte ranges always reuse the cached clip.
+regen_after_secs = 30
+# Drop cached clips that nobody has requested for this long.
+keep_secs = 3600
+
+# --- TTS engine: pick one block. -------------------------------------------------------------
+# Default: local Piper. Free, offline, ~1 s per sentence on a desktop CPU.
+[tts]
+engine = "piper"
+binary = "piper"
+model = "~/.local/share/piper/en_US-lessac-medium.onnx"   # its .onnx.json must sit next to it
+ffmpeg = "ffmpeg"
+# length_scale = 1.1   # >1 speaks more slowly
+
+# Fish Audio (paid per character, much more natural; reference_id picks a voice):
+# [tts]
+# engine = "fish"
+# api_key = { env = "FISH_API_KEY", file = "~/.config/fish-audio/api_key" }
+# reference_id = ""
+# model = "s1"
+
+# Any OpenAI-compatible /audio/speech endpoint, e.g. OpenRouter:
+# [tts]
+# engine = "openai"
+# base_url = "https://openrouter.ai/api/v1"
+# api_key = { env = "OPENROUTER_API_KEY", file = "~/.config/openrouter/key" }
+# model = "openai/gpt-4o-mini-tts"
+# voice = "alloy"
+
+# --- Home Assistant (optional; used by /yoto/morning and /yoto/bedtime). ----------------------
+[home_assistant]
+url = "http://homeassistant.local:8123"
+# A long-lived access token (HA profile > Security). Read-only use: states, a forecast, calendars.
+token = { env = "HA_TOKEN", file = "~/.config/yoto-stream/ha_token" }
+weather_entity = "weather.forecast_home"
+# calendar.* entities for the family calendar. None exist in HA yet (only Radarr/Sonarr), so the
+# briefing skips the calendar until one is added, e.g. via the Google Calendar integration.
+calendars = []
+
+[content]
+# Who the briefing greets ("Good morning, kids!"). Empty greets nobody by name.
+listener = "kids"
+# A folder of .txt stories (first line = title). Unset uses three built-in stories.
+# stories_dir = "/data/stories"
+announce_max_chars = 600
