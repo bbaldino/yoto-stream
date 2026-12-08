@@ -64,6 +64,10 @@ enum AuthCmd {
         port: u16,
         #[arg(long, default_value = auth::DEFAULT_SCOPES)]
         scope: String,
+        /// Don't listen for the redirect; paste the URL the browser tried to open instead. For
+        /// when the browser is on another machine.
+        #[arg(long)]
+        paste: bool,
     },
     /// Say whether you are signed in (never prints tokens).
     Status,
@@ -330,7 +334,7 @@ async fn main() -> Result<()> {
         client_id: cli.client_id.clone(),
     };
     match cli.cmd {
-        Cmd::Auth(AuthCmd::Login { port, scope }) => {
+        Cmd::Auth(AuthCmd::Login { port, scope, paste }) => {
             let cid = auth::client_id(cli.client_id)?;
             if cli.dry_run {
                 let u = auth::authorize_url(
@@ -346,7 +350,7 @@ async fn main() -> Result<()> {
                 );
                 return Ok(());
             }
-            auth::login(&api.http, &cid, port, &scope).await?;
+            auth::login(&api.http, &cid, port, &scope, paste).await?;
         }
         Cmd::Auth(AuthCmd::Status) => println!("{}", auth::status()?),
         Cmd::Auth(AuthCmd::Logout) => {

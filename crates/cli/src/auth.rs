@@ -147,7 +147,12 @@ pub fn parse_callback(request_line: &str, expected_state: &str) -> Result<String
         .split_whitespace()
         .nth(1)
         .context("bad request line")?;
-    let u = url::Url::parse(&format!("http://localhost{target}"))?;
+    parse_redirect_url(&format!("http://localhost{target}"), expected_state)
+}
+
+/// Parses the `code` from the full redirect URL (as pasted from the browser), checking `state`.
+pub fn parse_redirect_url(redirect_url: &str, expected_state: &str) -> Result<String> {
+    let u = url::Url::parse(redirect_url.trim()).context("that doesn't look like a URL")?;
     let mut code = None;
     let mut state = None;
     for (k, v) in u.query_pairs() {
@@ -165,7 +170,15 @@ pub fn parse_callback(request_line: &str, expected_state: &str) -> Result<String
 }
 
 /// Runs the browser login. Prints a URL to open; waits for the redirect on 127.0.0.1:`port`.
-pub async fn login(http: &reqwest::Client, client_id: &str, port: u16, scope: &str) -> Result<()> {
+/// With `paste`, nothing listens: the browser's redirect fails to load (e.g. when the browser is
+/// on another machine) and the user pastes the URL it tried to open.
+pub async fn login(
+    http: &reqwest::Client,
+    client_id: &str,
+    port: u16,
+    scope: &str,
+    paste: bool,
+) -> Result<()> {
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let verifier = random_b64(32);
     let state = random_b64(16);
@@ -176,16 +189,51 @@ pub async fn login(http: &reqwest::Client, client_id: &str, port: u16, scope: &s
         &pkce_challenge(&verifier),
         &state,
     );
+    let code = if paste {
+        eprintln!("Open this URL in any browser to sign in to Yoto:\n\n  {url}\n");
+        eprintln!(
+            "After you approve, the browser goes to {redirect}?code=... and fails to load. \
+             That's expected.\nCopy that whole URL from the address bar and paste it here:"
+        );
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        parse_redirect_url(&line, &state)?
+    } else {
+        wait_for_redirect(port, &redirect, &url, state).await?
+    };
+    let tokens = token_request(
+        http,
+        &[
+            ("grant_type", "authorization_code"),
+            ("client_id", client_id),
+            ("code_verifier", &verifier),
+            ("code", &code),
+            ("redirect_uri", &redirect),
+        ],
+    )
+    .await?;
+    save_tokens(&tokens)?;
+    eprintln!(
+        "Signed in. Tokens saved to {} (mode 0600).",
+        tokens_path()?.display()
+    );
+    Ok(())
+}
+
+/// Listens on 127.0.0.1:`port` for the browser's redirect and returns its `code`.
+async fn wait_for_redirect(port: u16, redirect: &str, url: &str, state: String) -> Result<String> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .with_context(|| format!("listening on 127.0.0.1:{port} for the redirect"))?;
     eprintln!("Open this URL to sign in to Yoto (redirect: {redirect}):\n\n  {url}\n");
     let _ = std::process::Command::new("xdg-open")
-        .arg(&url)
+        .arg(url)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
-    eprintln!("Waiting for the redirect...");
-    let code = tokio::task::spawn_blocking(move || -> Result<String> {
+    eprintln!(
+        "Waiting for the redirect... (browser on another machine? use `yoto auth login --paste`)"
+    );
+    tokio::task::spawn_blocking(move || -> Result<String> {
         loop {
             let (mut stream, _) = listener.accept()?;
             let mut line = String::new();
@@ -207,24 +255,7 @@ pub async fn login(http: &reqwest::Client, client_id: &str, port: u16, scope: &s
             return result;
         }
     })
-    .await??;
-    let tokens = token_request(
-        http,
-        &[
-            ("grant_type", "authorization_code"),
-            ("client_id", client_id),
-            ("code_verifier", &verifier),
-            ("code", &code),
-            ("redirect_uri", &redirect),
-        ],
-    )
-    .await?;
-    save_tokens(&tokens)?;
-    eprintln!(
-        "Signed in. Tokens saved to {} (mode 0600).",
-        tokens_path()?.display()
-    );
-    Ok(())
+    .await?
 }
 
 async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<Tokens> {
@@ -365,6 +396,22 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn pasted_redirect_parsing() {
+        assert_eq!(
+            parse_redirect_url(
+                "  http://127.0.0.1:8787/callback?code=abc&state=xyz\n",
+                "xyz"
+            )
+            .unwrap(),
+            "abc"
+        );
+        assert!(
+            parse_redirect_url("http://127.0.0.1:8787/callback?code=abc&state=bad", "xyz").is_err()
+        );
+        assert!(parse_redirect_url("not a url", "xyz").is_err());
     }
 
     #[cfg(unix)]

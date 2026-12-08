@@ -144,7 +144,7 @@ yoto --dry-run <any command>                    # print the requests instead of 
        device control/manage scopes "will not be verified" but still work for your own account.
 2. **Put the client id where the CLI finds it:** `mkdir -p ~/.config/yoto && echo '<client id>' > ~/.config/yoto/client_id`
    (or set `YOTO_CLIENT_ID`). The client id is not secret, but it's kept out of the repo anyway.
-3. **Sign in:** `yoto auth login`.
+3. **Sign in:** `yoto auth login`. If your browser is on another machine, use `yoto auth login --paste`: approve in the browser, then paste the `127.0.0.1:8787/callback?code=…` URL it fails to load.
 4. **Set up the service config:**
    - Create a Home Assistant long-lived token (profile > Security) for the service and put it in
      `.env` (`HA_TOKEN=…`) or `~/.config/yoto-stream/ha_token`.
