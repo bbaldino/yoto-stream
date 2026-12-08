@@ -1,0 +1,22 @@
+name: test
+
+# Reusable: called by publish-image and release so an image or a release tag
+# never comes from code that fails its own checks.
+on:
+  workflow_call:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo +nightly fmt --check
+      - run: cargo +stable clippy --all-targets --all-features -- -D warnings
+      - run: cargo +stable test --locked
