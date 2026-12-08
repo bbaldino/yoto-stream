@@ -24,6 +24,13 @@ ffmpeg = "ffmpeg"
 # reference_id = ""
 # model = "s1"
 
+# a Kokoro-FastAPI server (local GPU, free, no key; 73 voices: GET /v1/audio/voices):
+# [tts]
+# engine = "openai"
+# base_url = "http://kokoro.example:8880/v1"
+# model = "kokoro"
+# voice = "af_heart"
+
 # Any OpenAI-compatible /audio/speech endpoint, e.g. OpenRouter:
 # [tts]
 # engine = "openai"

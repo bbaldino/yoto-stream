@@ -83,7 +83,7 @@ Set `[tts] engine` in the config. The other engines are commented out in `config
 |---|---|---|
 | `piper` (default) | free, local | ~0.5 s for a sentence, ~0.9 s for a 20 s story on a desktop CPU. Clear, a bit robotic |
 | `fish` | paid per character | [Fish Audio](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) `POST /v1/tts`, MP3 out. `reference_id` picks a voice (e.g. a cloned one). Key from `FISH_API_KEY` or `~/.config/fish-audio/api_key` |
-| `openai` | paid | Any OpenAI-compatible `/audio/speech`, e.g. [OpenRouter](https://openrouter.ai/docs/api/api-reference/speech/create-audio-speech). Key from env or `~/.config/openrouter/key` |
+| `openai` | free (local) or paid | Any OpenAI-compatible `/audio/speech`: the a Kokoro-FastAPI server (`http://kokoro.example:8880/v1`, no key) or [OpenRouter](https://openrouter.ai/docs/api/api-reference/speech/create-audio-speech). Key from env or `~/.config/openrouter/key` |
 
 **Why Piper is the default:** it is free, works offline, and is fast enough that the player
 isn't left waiting. Switch to Fish for a nicer voice once streaming is proven.

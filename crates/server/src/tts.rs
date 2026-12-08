@@ -61,12 +61,18 @@ impl TtsEngine {
                 base_url,
                 model,
                 voice,
+                ffmpeg,
             } => Self::OpenAi(OpenAiTts {
                 http: http(),
                 url: format!("{}/audio/speech", base_url.trim_end_matches('/')),
-                api_key: api_key.resolve("TTS API key")?,
+                api_key: if api_key.is_set() {
+                    Some(api_key.resolve("TTS API key")?)
+                } else {
+                    None
+                },
                 model: model.clone(),
                 voice: voice.clone(),
+                ffmpeg: ffmpeg.clone(),
             }),
         })
     }
@@ -147,37 +153,40 @@ impl PiperTts {
 /// matters because players seek and resume with Range requests. `-write_xing 0` because a pipe
 /// can't be rewound to fill in the Xing header, and an unfilled one confuses duration estimates.
 pub fn ffmpeg_mp3_args(input_rate: u32) -> Vec<String> {
-    [
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "s16le",
-        "-ar",
-        &input_rate.to_string(),
-        "-ac",
-        "1",
-        "-i",
-        "pipe:0",
-        "-ar",
-        "44100",
-        "-ac",
-        "1",
-        "-codec:a",
-        "libmp3lame",
-        "-b:a",
-        "128k",
-        "-write_xing",
-        "0",
-        "-id3v2_version",
-        "0",
-        "-f",
-        "mp3",
-        "pipe:1",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+    let rate = input_rate.to_string();
+    mp3_encode_args(&["-f", "s16le", "-ar", &rate, "-ac", "1"])
+}
+
+/// Any self-describing audio (e.g. WAV) in, the same MP3 as [`ffmpeg_mp3_args`] out.
+pub fn ffmpeg_file_to_mp3_args() -> Vec<String> {
+    mp3_encode_args(&[])
+}
+
+fn mp3_encode_args(input_format: &[&str]) -> Vec<String> {
+    ["-hide_banner", "-loglevel", "error"]
+        .iter()
+        .chain(input_format)
+        .chain(&[
+            "-i",
+            "pipe:0",
+            "-ar",
+            "44100",
+            "-ac",
+            "1",
+            "-codec:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            "-write_xing",
+            "0",
+            "-id3v2_version",
+            "0",
+            "-f",
+            "mp3",
+            "pipe:1",
+        ])
+        .map(|s| s.to_string())
+        .collect()
 }
 
 /// Runs a command with `input` on stdin and returns stdout. Writes and reads concurrently, so a
@@ -243,28 +252,31 @@ impl FishTts {
 pub struct OpenAiTts {
     http: reqwest::Client,
     url: String,
-    api_key: String,
+    api_key: Option<String>,
     model: String,
     voice: String,
+    ffmpeg: String,
 }
 
 impl OpenAiTts {
+    /// Asks for WAV, which every OpenAI-compatible server offers (some, like omnivoice, offer
+    /// only WAV/PCM), then encodes the MP3 locally.
     async fn synthesize(&self, text: &str) -> Result<Bytes> {
         let body = json!({
             "model": self.model,
             "input": text,
             "voice": self.voice,
-            "response_format": "mp3",
+            "response_format": "wav",
         });
-        let resp = self
-            .http
-            .post(&self.url)
-            .bearer_auth(&self.api_key)
-            .json(&body)
-            .send()
-            .await
-            .context("TTS request")?;
-        read_audio(resp, "TTS endpoint").await
+        let mut req = self.http.post(&self.url).json(&body);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+        let wav = read_audio(req.send().await.context("TTS request")?, "TTS endpoint").await?;
+        let mut ffmpeg = Command::new(&self.ffmpeg);
+        ffmpeg.args(ffmpeg_file_to_mp3_args());
+        let mp3 = run_piped(ffmpeg, wav.to_vec()).await.context("ffmpeg")?;
+        Ok(Bytes::from(mp3))
     }
 }
 
@@ -292,6 +304,13 @@ mod tests {
         assert!(!looks_like_mp3(b"RIFF....WAVE"));
         assert!(!looks_like_mp3(b"{\"error\":1}"));
         assert!(!looks_like_mp3(b""));
+    }
+
+    #[test]
+    fn ffmpeg_file_args_let_ffmpeg_detect_the_input() {
+        let args = ffmpeg_file_to_mp3_args().join(" ");
+        assert!(args.starts_with("-hide_banner -loglevel error -i pipe:0"));
+        assert!(args.contains("-b:a 128k"));
     }
 
     #[test]

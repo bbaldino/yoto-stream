@@ -75,14 +75,19 @@ pub enum TtsConfig {
         #[serde(default = "default_fish_url")]
         url: String,
     },
-    /// Any OpenAI-compatible `/audio/speech` endpoint, e.g. OpenRouter or OpenAI.
+    /// Any OpenAI-compatible `/audio/speech` endpoint, e.g. OpenRouter, OpenAI or a local
+    /// Kokoro-FastAPI. WAV is requested and re-encoded with ffmpeg, so every endpoint ends up as
+    /// the same constant-bitrate MP3.
     Openai {
+        /// Leave unset for a local server that needs no key.
         #[serde(default)]
         api_key: Secret,
         #[serde(default = "default_openai_base")]
         base_url: String,
         model: String,
         voice: String,
+        #[serde(default = "default_ffmpeg_bin")]
+        ffmpeg: String,
     },
 }
 
@@ -110,6 +115,10 @@ pub struct Secret {
 }
 
 impl Secret {
+    pub fn is_set(&self) -> bool {
+        self.env.is_some() || self.file.is_some()
+    }
+
     pub fn resolve(&self, what: &str) -> Result<String> {
         if let Some(name) = &self.env
             && let Ok(v) = std::env::var(name)
